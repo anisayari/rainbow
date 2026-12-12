@@ -23,14 +23,14 @@ class CameraController: LuminaViewController {
     var checkTimer: Timer?
     var gameState = GameCameraState.shouldStartNewGame
     private var detections = DetectionStreak()
-    var gameConfigObjects: [ObjectConfig]? {
+    private lazy var gameConfigObjects: [ObjectConfig]? = {
         do {
             let objects = try GameConfig.load()
             return objects.sorted { $0.name < $1.name }
         } catch {
             return nil
         }
-    }
+    }()
     var iconImageViews = [String: UIImageView]()
     var iconCheckImageViews = [String: UIImageView]()
     
@@ -96,10 +96,9 @@ class CameraController: LuminaViewController {
                 showStartView()
             } else { // the user has started a game because a start date exists
                 self.cachedScoreEntry = savedGame
-                if let objects = savedGame.objects {
-                    for object in objects {
-                        iconCheckImageViews[object.name]?.alpha = 0.7
-                    }
+                let found = Set((savedGame.objects ?? []).map { $0.name })
+                for (name, image) in iconCheckImageViews {
+                    image.alpha = found.contains(name) ? 0.7 : 0
                 }
                 continueGame()
             }
@@ -111,33 +110,25 @@ class CameraController: LuminaViewController {
     
     func startNewGame() {
         do {
-            for view in iconCheckImageViews {
-                view.1.alpha = 0.0
-            }
-            var savedScoreEntry = try ScoreEntry.ClientPersistence.get()
+            let previous = try ScoreEntry.ClientPersistence.get()
+            var savedScoreEntry = previous
             savedScoreEntry.startDate = Date()
             savedScoreEntry.finishDate = nil
             savedScoreEntry.objects = nil
-            try ScoreEntry.ClientPersistence.save(entry: savedScoreEntry)
+            savedScoreEntry = try ScoreEntry.ClientPersistence.save(entry: savedScoreEntry, replacing: previous)
             cachedScoreEntry = savedScoreEntry
-            
-            //we don't want to send base64 string
+            for view in iconCheckImageViews {
+                view.1.alpha = 0.0
+            }
+
             savedScoreEntry.avatarImage = nil
-            
-            //update the startDate to the cloud.            
-            ScoreEntry.ServerCalls.update(entry: savedScoreEntry, completion: { entry, error in
-                if error != nil {
-                    SVProgressHUD.showError(withStatus: "Could not start new game on server - keep playing!!")
-                    print("error during initial user save: \(String(describing: error?.localizedDescription))")
-                } else {
-                    guard let entry = entry else {
-                        SVProgressHUD.showError(withStatus: "Could not start new game on server - keep playing!!")
-                        print("error during initial user save: \(String(describing: error?.localizedDescription))")
-                        return
+            ScoreEntry.ServerCalls.update(entry: savedScoreEntry) { entry, error in
+                if error != nil || entry == nil {
+                    DispatchQueue.main.async {
+                        SVProgressHUD.showError(withStatus: "Your game is saved on this device. You can keep playing.")
                     }
-                    print("Successfully updated cloud database with startDate \(String(describing: entry.startDate))")
                 }
-            })
+            }
             continueGame()
         } catch {
             showStartView()
@@ -261,81 +252,52 @@ extension CameraController: LuminaDelegate {
 
 extension CameraController {
     func objectDetected(label: String) {
+        guard let previous = cachedScoreEntry, let targets = gameConfigObjects?.map({ $0.name }),
+            let candidate = previous.recording(label, among: targets, at: Date()) else {
+            continueScanning()
+            return
+        }
+        let saved: ScoreEntry
+        do {
+            saved = try ScoreEntry.ClientPersistence.save(entry: candidate, replacing: previous)
+        } catch ClientPersistenceError.entryAlreadyExists {
+            determineGameState()
+            SVProgressHUD.showError(withStatus: "Your score changed. The latest progress has been reloaded.")
+            return
+        } catch {
+            continueScanning()
+            SVProgressHUD.showError(withStatus: "Could not save your progress. Please scan the object again.")
+            return
+        }
+        cachedScoreEntry = saved
         detections.reset()
         gameState = .objectDetected
-        updateObjectUI(for: label)
-        AudioServicesPlayAlertSound(SystemSoundID(kSystemSoundID_Vibrate))
-    }
-    
-    func updateObjectUI(for label: String) {
         textPrompt = "You found the \(label)!"
         animateCheckImage(iconCheckImageViews[label])
         if let point = iconCheckImageViews[label]?.center {
             Fireworks.show(for: self.view, at: point, with: UIColor.RainbowColors.red)
         }
-        updateEntry(for: label)
-        checkGameComplete()
-        if gameState == .objectDetected {
+        AudioServicesPlayAlertSound(SystemSoundID(kSystemSoundID_Vibrate))
+        guard let startDate = saved.startDate, let finishDate = saved.finishDate else {
             Timer.scheduledTimer(timeInterval: 2.0, target: self, selector: #selector(updateGameState), userInfo: nil, repeats: false)
+            return
         }
-    }
-    
-    func checkGameComplete() {
-        do {
-            let config = try GameConfig.load()
-            guard var finishedGame = cachedScoreEntry, finishedGame.finishDate == nil else {
-                return
-            }
-            if finishedGame.hasFoundAll(config.map { $0.name }) {
-                finishedGame.finishDate = Date()
-                try ScoreEntry.ClientPersistence.save(entry: finishedGame)
-                cachedScoreEntry = finishedGame
-                let savedGame = try ScoreEntry.ClientPersistence.get()
-                if let startDate = savedGame.startDate, let finishDate = savedGame.finishDate {
-                    //update the startDate to the cloud.
-                    var savedGameCopy = savedGame
-                    savedGameCopy.avatarImage = nil
-                    ScoreEntry.ServerCalls.update(entry: savedGameCopy, completion: { entry, error in
-                        if error != nil {
-                            SVProgressHUD.showError(withStatus: "Couldn't connect to the server - keep playing!")
-                            print("error during initial user save: \(String(describing: error?.localizedDescription))")
-                        } else {
-                            guard let entry = entry else {
-                                SVProgressHUD.showError(withStatus: "Couldn't connect to the server - keep playing!")
-                                print("error during initial user save: \(String(describing: error?.localizedDescription))")
-                                return
-                            }
-                            print("Successfully updated cloud database with finished game \(String(describing: entry.finishDate))")
-                        }
-                    })
-                    showStartView()
-                    SVProgressHUD.showSuccess(withStatus: "Congratulations! You finished the game in \(GameTimer.getTimeFoundString(startDate: startDate, objectTimestamp: finishDate))! See how you rank in the leaderboard and try again.")
-                    self.tabBarController?.selectedIndex = 3
+
+        showStartView()
+        let duration = GameTimer.getTimeFoundString(startDate: startDate, objectTimestamp: finishDate)
+        SVProgressHUD.showSuccess(withStatus: "Congratulations! You finished the game in \(duration)!")
+        var upload = saved
+        upload.avatarImage = nil
+        ScoreEntry.ServerCalls.update(entry: upload) { entry, error in
+            if error != nil || entry == nil {
+                DispatchQueue.main.async {
+                    SVProgressHUD.showError(withStatus: "Your score is saved on this device. The leaderboard could not be updated.")
                 }
             }
-        } catch {
-            return
         }
+        tabBarController?.selectedIndex = 3
     }
-    
-    private func updateEntry(for object: String) {
-        guard var currentGame = cachedScoreEntry else {
-            return
-        }
-        var objects = [ObjectEntry]()
-        if let cachedObjects = currentGame.objects {
-            objects = cachedObjects
-        }
-        objects.append(ObjectEntry(name: object, timestamp: Date()))
-        currentGame.objects = objects
-        do {
-            try ScoreEntry.ClientPersistence.save(entry: currentGame)
-            cachedScoreEntry = currentGame
-        } catch let error {
-            SVProgressHUD.showError(withStatus: "Received error trying to save game: \(error.localizedDescription)")
-        }
-    }
-    
+
     private func animateCheckImage(_ view: UIImageView?) {
         guard let view = view else {
             return

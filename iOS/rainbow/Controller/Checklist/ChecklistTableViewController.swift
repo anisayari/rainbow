@@ -19,17 +19,11 @@ class ChecklistTableViewCell: UITableViewCell {
 class ChecklistTableViewController: UITableViewController {
     var gameConfigObjects: [ObjectConfig]?
     
-    var currentGame: ScoreEntry? {
-        do {
-            let savedGame = try ScoreEntry.ClientPersistence.get()
-            return savedGame
-        } catch {
-            return nil
-        }
-    }
+    private var currentGame: ScoreEntry?
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        currentGame = try? ScoreEntry.ClientPersistence.get()
         do {
             let objects = try GameConfig.load()
             gameConfigObjects = objects.sorted { $0.name < $1.name }
@@ -74,8 +68,7 @@ class ChecklistTableViewController: UITableViewController {
         guard let objects = currentGame?.objects else {
             return cell
         }
-        let filteredObjects = objects.filter { $0.name == configObject.name }
-        if let first = filteredObjects.first {
+        if let first = objects.first(where: { $0.name == configObject.name }) {
             cell.checkboxView?.image = #imageLiteral(resourceName: "blueCheckmark")
             guard let currentStartDate = currentGame?.startDate else {
                 return cell

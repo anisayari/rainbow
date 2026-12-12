@@ -47,75 +47,7 @@ fileprivate extension ObjectEntry {
 }
 
 extension ScoreEntry {
-    fileprivate static func deleteAllObjects(for deviceIdentifier: String) throws -> Bool {
-        guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else {
-            throw ClientPersistenceError.couldNotFindAppDelegate
-        }
-        let context = appDelegate.persistentContainer.viewContext
-        let request = NSFetchRequest<NSFetchRequestResult>(entityName: "DataObjectEntry")
-        request.returnsObjectsAsFaults = false
-        do {
-            guard let result = try context.fetch(request) as? [NSManagedObject] else {
-                throw ClientPersistenceError.couldNotCastResult
-            }
-            for data in result {
-                guard let queryIdentifier = data.value(forKey: "deviceIdentifier") as? String else {
-                    continue
-                }
-                if queryIdentifier == deviceIdentifier {
-                    context.delete(data)
-                    try context.save()
-                }
-            }
-            return true
-        } catch let error {
-            throw error
-        }
-    }
-
-    fileprivate static func getAllObjects(for deviceIdentifier: String) throws -> [ObjectEntry] {
-        guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else {
-            throw ClientPersistenceError.couldNotFindAppDelegate
-        }
-        let context = appDelegate.persistentContainer.viewContext
-        let request = NSFetchRequest<NSFetchRequestResult>(entityName: "DataObjectEntry")
-        request.returnsObjectsAsFaults = false
-        do {
-            guard let result = try context.fetch(request) as? [NSManagedObject] else {
-                throw ClientPersistenceError.couldNotCastResult
-            }
-            var newObjects = [ObjectEntry]()
-            for data in result {
-                guard let newObject = ObjectEntry(managedObject: data, deviceIdentifier: deviceIdentifier) else {
-                    continue
-                }
-                newObjects.append(newObject)
-            }
-            return newObjects
-        } catch {
-            throw ClientPersistenceError.couldNotFetchResult
-        }
-    }
-
-    fileprivate static func saveObjects(entries: [ObjectEntry], deviceIdentifier: String) throws {
-        guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else {
-            throw ClientPersistenceError.couldNotFindAppDelegate
-        }
-        let context = appDelegate.persistentContainer.viewContext
-        guard let entity = NSEntityDescription.entity(forEntityName: "DataObjectEntry", in: context) else {
-            throw ClientPersistenceError.couldNotCreateEntity
-        }
-        for entry in entries {
-            _ = entry.toManagedObject(description: entity, context: context, deviceIdentifier: deviceIdentifier)
-            do {
-                try context.save()
-            } catch let error {
-                throw ClientPersistenceError.uncaughtError(error.localizedDescription)
-            }
-        }
-    }
-
-    fileprivate init?(managedObject: NSManagedObject) {
+    fileprivate init?(managedObject: NSManagedObject, objects: [ObjectEntry]) {
         guard let username = managedObject.value(forKey: "username") as? String else {
             return nil
         }
@@ -133,16 +65,7 @@ extension ScoreEntry {
         self.username = username
         self.deviceIdentifier = deviceIdentifier
         self.totalTime = nil
-        do {
-            let objects = try ScoreEntry.getAllObjects(for: deviceIdentifier)
-            if objects.count > 0 {
-                self.objects = objects
-            } else {
-                self.objects = nil
-            }
-        } catch {
-            return nil
-        }
+        self.objects = objects.isEmpty ? nil : objects
     }
 
     fileprivate func toManagedObject(description: NSEntityDescription, context: NSManagedObjectContext) -> NSManagedObject {
@@ -157,102 +80,116 @@ extension ScoreEntry {
     }
 
     class ClientPersistence {
-        private static func entryExists(for deviceIdentifier: String?, context: NSManagedObjectContext) throws -> NSManagedObject? {
-            guard let deviceIdentifier = deviceIdentifier else {
-                return nil
+        // Use the main queue consistently for UIApplication and Core Data.
+        // Each operation owns its context, so a failed save cannot leave
+        // pending deletions in the app's viewContext.
+        private static func withContext<T>(_ operation: (NSManagedObjectContext) throws -> T) throws -> T {
+            if !Thread.isMainThread {
+                return try DispatchQueue.main.sync { try withContext(operation) }
             }
-            let request = NSFetchRequest<NSFetchRequestResult>(entityName: "DataScoreEntry")
-            request.returnsObjectsAsFaults = false
-            do {
-                guard let result = try context.fetch(request) as? [NSManagedObject] else {
-                    throw ClientPersistenceError.couldNotCastResult }
-                for data in result {
-                    guard let queryEntry = ScoreEntry(managedObject: data), let queryIdentifier = queryEntry.deviceIdentifier else {
-                        continue
-                    }
-                    if queryIdentifier == deviceIdentifier {
-                        return data
-                    }
-                }
-                return nil
-            } catch {
-                throw ClientPersistenceError.couldNotFetchResult
+            guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else {
+                throw ClientPersistenceError.couldNotFindAppDelegate
             }
+            let context = NSManagedObjectContext(concurrencyType: .mainQueueConcurrencyType)
+            context.persistentStoreCoordinator = appDelegate.persistentContainer.persistentStoreCoordinator
+            return try operation(context)
         }
 
-        private static func delete(scoreEntryObject: NSManagedObject, from context: NSManagedObjectContext) throws -> Bool {
-            guard let deviceIdentifier = scoreEntryObject.value(forKey: "deviceIdentifier") as? String else {
-                return false
-            }
-            do {
-                if try ScoreEntry.deleteAllObjects(for: deviceIdentifier) {
-                    context.delete(scoreEntryObject)
-                    try context.save()
-                    return true
-                } else {
-                    return false
-                }
-            } catch let error {
-                throw error
-            }
+        private static func discoveries(for device: String, in context: NSManagedObjectContext) throws -> [NSManagedObject] {
+            let request = NSFetchRequest<NSManagedObject>(entityName: "DataObjectEntry")
+            request.predicate = NSPredicate(format: "deviceIdentifier == %@", device)
+            return try context.fetch(request)
         }
-        
-        /// this function will give you back the currently saved instance of ScoreEntry
-        /// Note: there should only ever be one sav
+
+        private static func score(in context: NSManagedObjectContext, device: String? = nil) throws -> NSManagedObject? {
+            let request = NSFetchRequest<NSManagedObject>(entityName: "DataScoreEntry")
+            if let device = device {
+                request.predicate = NSPredicate(format: "deviceIdentifier == %@", device)
+            }
+            request.fetchLimit = 2
+            let rows = try context.fetch(request)
+            guard rows.count <= 1 else {
+                throw ClientPersistenceError.entryAlreadyExists
+            }
+            return rows.first
+        }
+
+        private static func snapshot(_ row: NSManagedObject, objects: [NSManagedObject]) throws -> ScoreEntry {
+            guard let device = row.value(forKey: "deviceIdentifier") as? String else {
+                throw ClientPersistenceError.couldNotCastResult
+            }
+            let discoveries = try objects.map { object -> ObjectEntry in
+                guard let value = ObjectEntry(managedObject: object, deviceIdentifier: device) else {
+                    throw ClientPersistenceError.couldNotCastResult
+                }
+                return value
+            }
+            guard let entry = ScoreEntry(managedObject: row, objects: discoveries.sorted { $0.timestamp < $1.timestamp }) else {
+                throw ClientPersistenceError.couldNotCastResult
+            }
+            return entry
+        }
+
         static func get() throws -> ScoreEntry {
-            do {
-                guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else {
-                    throw ClientPersistenceError.couldNotFindAppDelegate
+            return try withContext { context in
+                guard let row = try score(in: context) else {
+                    throw ClientPersistenceError.noMatchingResults
                 }
-                let context = appDelegate.persistentContainer.viewContext
-                let entry: ScoreEntry = try DispatchQueue(label: "core-data-rainbow-queue", qos: .userInitiated).sync {
-                    let request = NSFetchRequest<NSFetchRequestResult>(entityName: "DataScoreEntry")
-                    request.returnsObjectsAsFaults = false
-                    do {
-                        guard let result = try context.fetch(request) as? [NSManagedObject] else {
-                            throw ClientPersistenceError.couldNotCastResult }
-                        guard let firstResult = result.first else {
-                            throw ClientPersistenceError.noMatchingResults
-                        }
-                        guard let newEntry = ScoreEntry(managedObject: firstResult) else {
-                            throw ClientPersistenceError.couldNotCastResult
-                        }
-                        return newEntry
-                    } catch {
-                        throw ClientPersistenceError.couldNotFetchResult
-                    }
+                guard let device = row.value(forKey: "deviceIdentifier") as? String else {
+                    throw ClientPersistenceError.couldNotCastResult
                 }
-                return entry
-            } catch let error {
-                throw error
+                return try snapshot(row, objects: discoveries(for: device, in: context))
             }
         }
 
-        /// this function will let you save an object of type ScoreEntry
-        /// Note: this will overwrite any ScoreEntry object that exists in the datastore with the same ID.
-        static func save(entry: ScoreEntry) throws {
-            do {
-                guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else {
-                    throw ClientPersistenceError.couldNotFindAppDelegate
+        /// Only attach the returned ID. Never write back the old request body.
+        static func completeRegistration(identifier: String, for request: ScoreEntry) throws {
+            try withContext { context in
+                guard let device = request.deviceIdentifier,
+                    let row = try score(in: context, device: device) else {
+                    throw ClientPersistenceError.noMatchingResults
                 }
-                let context = appDelegate.persistentContainer.viewContext
-                try DispatchQueue(label: "core-data-rainbow-queue", qos: .userInitiated).sync {
-                    guard let entity = NSEntityDescription.entity(forEntityName: "DataScoreEntry", in: context) else {
-                        throw ClientPersistenceError.couldNotCreateEntity
-                    }
-                    if let existingObject = try entryExists(for: entry.deviceIdentifier, context: context) {
-                        if try ScoreEntry.ClientPersistence.delete(scoreEntryObject: existingObject, from: context) == false {
-                            throw ClientPersistenceError.entryAlreadyExists
-                        }
-                    }
-                    _ = entry.toManagedObject(description: entity, context: context)
-                    try context.save()
-                    if let objects = entry.objects, let deviceIdentifier = entry.deviceIdentifier {
-                        try ScoreEntry.saveObjects(entries: objects, deviceIdentifier: deviceIdentifier)
-                    }
+                let latest = try snapshot(row, objects: discoveries(for: device, in: context))
+                guard let registered = latest.registering(identifier, for: request) else { return }
+                row.setValue(registered.id, forKey: "id")
+                try context.save()
+            }
+        }
+
+        /// Stage the replacement and every discovery, then commit exactly once.
+        @discardableResult
+        static func save(entry: ScoreEntry, replacing previous: ScoreEntry? = nil) throws -> ScoreEntry {
+            return try withContext { context in
+                guard let device = entry.deviceIdentifier, !device.isEmpty else {
+                    throw ClientPersistenceError.couldNotSave
                 }
-            } catch let error {
-                throw error
+                guard let entity = NSEntityDescription.entity(forEntityName: "DataScoreEntry", in: context),
+                    let objectEntity = NSEntityDescription.entity(forEntityName: "DataObjectEntry", in: context) else {
+                    throw ClientPersistenceError.couldNotCreateEntity
+                }
+                let objects = try discoveries(for: device, in: context)
+                var updated = entry
+                if let row = try score(in: context) {
+                    guard row.value(forKey: "deviceIdentifier") as? String == device else {
+                        throw ClientPersistenceError.entryAlreadyExists
+                    }
+                    let latest = try snapshot(row, objects: objects)
+                    guard let previous = previous, latest.matchesProgress(of: previous) else {
+                        throw ClientPersistenceError.entryAlreadyExists
+                    }
+                    // Registration can finish while the camera holds a snapshot.
+                    updated.id = latest.id
+                    for object in objects { context.delete(object) }
+                    context.delete(row)
+                } else if previous != nil || !objects.isEmpty {
+                    throw ClientPersistenceError.noMatchingResults
+                }
+                _ = updated.toManagedObject(description: entity, context: context)
+                for object in updated.objects ?? [] {
+                    _ = object.toManagedObject(description: objectEntity, context: context, deviceIdentifier: device)
+                }
+                try context.save()
+                return updated
             }
         }
     }

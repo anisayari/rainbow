@@ -129,18 +129,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate, BMSPushObserver {
     }
     
     func application (_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        let tokenParts = deviceToken.map { data -> String in
-            return String(format: "%02.2hhx", data)
-        }
-        let token = tokenParts.joined()
-        // 2. Print device token to use for PNs payloads
-        print("Device Token: \(token)")
-
-        let push =  BMSPushClient.sharedInstance
-        push.registerWithDeviceToken(deviceToken: deviceToken) { (response, statusCode, error) -> Void in
+        let push = BMSPushClient.sharedInstance
+        push.registerWithDeviceToken(deviceToken: deviceToken) { (response, _, error) -> Void in
             if error.isEmpty {
-                print( "Response during device registration : \(String(describing: response))")
-                print( "status code during device registration : \(String(describing: statusCode))")
                 guard let response = response else {
                     return
                 }
@@ -150,15 +141,15 @@ class AppDelegate: UIResponder, UIApplicationDelegate, BMSPushObserver {
                     }
                     let decodedResponse = try JSONDecoder().decode(PushClientResponse.self, from: data)
                     NotificationCenter.default.post(name: Notification.Name("viva-ml-device-token-registered"), object: decodedResponse.deviceId)
-                } catch let error {
-                    print("Error during parsing response: \(error.localizedDescription)")
+                } catch {
+                    print("Could not read the notification registration response.")
                 }
             } else {
-                print( "Error during device registration \(error) ")
+                print("Notification registration failed.")
             }
         }
     }
-    
+
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         var message: String = "Error registering for push notifications: \(error.localizedDescription)"
         #if targetEnvironment(simulator)
@@ -169,25 +160,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, BMSPushObserver {
     }
 
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any], fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
-        
-        guard let apsDict = (userInfo as NSDictionary).value(forKey: "aps") as? NSDictionary else {
-            print("Error while casting aps")
+        guard let body = RainbowNotification.body(in: userInfo) else {
+            completionHandler(.noData)
             return
         }
-        
-        guard let alertDict = apsDict.value(forKey: "alert") as? NSDictionary else {
-            print("Error while casting alert")
-            return
-        }
-        
-        guard let bodyString = alertDict.value(forKey: "body") as? String else {
-            print("Error while casting body")
-            return
-        }
-        print(bodyString)
-        showAlert(title: "WatsonML", message: bodyString)
+        showAlert(title: "WatsonML", message: body)
+        completionHandler(.newData)
     }
-    
+
     func showAlert (title: String, message: String) {
         // create the alert
         let alert = UIAlertController.init(title: title as String, message: message as String, preferredStyle: UIAlertControllerStyle.alert)
@@ -209,5 +189,17 @@ class AppDelegate: UIResponder, UIApplicationDelegate, BMSPushObserver {
             return result
         }
         return [:]
+    }
+}
+
+enum RainbowNotification {
+    static func body(in userInfo: [AnyHashable: Any]) -> String? {
+        guard let aps = userInfo["aps"] as? [String: Any] else { return nil }
+        let alert = aps["alert"]
+        let value = (alert as? String) ?? ((alert as? [String: Any])?["body"] as? String)
+        guard let body = value, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return body
     }
 }

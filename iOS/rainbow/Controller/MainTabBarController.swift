@@ -24,66 +24,45 @@ class MainTabBarController: UITabBarController {
                 return
             }
             do {
-                let savedEntry = try ScoreEntry.ClientPersistence.get()
-                if savedEntry.deviceIdentifier == nil {
-                    AvatarClient.getRandomAvatar { avatar, error in
-                        if error != nil {
+                _ = try ScoreEntry.ClientPersistence.get()
+                SVProgressHUD.dismiss()
+            } catch ClientPersistenceError.noMatchingResults {
+                AvatarClient.getRandomAvatar { avatar, error in
+                    DispatchQueue.main.async {
+                        guard error == nil, let avatar = avatar else {
                             SVProgressHUD.showError(withStatus: "Could not get avatar")
-                        } else {
-                            if let avatar = avatar {
-                                self.saveNewUser(deviceID: deviceID, avatar: avatar)
-                            }
+                            return
                         }
+                        self.saveNewUser(deviceID: deviceID, avatar: avatar)
                     }
-                } else {
-                    SVProgressHUD.dismiss()
                 }
             } catch {
-                AvatarClient.getRandomAvatar { avatar, error in
-                    if error != nil {
-                        SVProgressHUD.showError(withStatus: "Could not get avatar")
-                    } else {
-                        if let avatar = avatar {
-                            self.saveNewUser(deviceID: deviceID, avatar: avatar)
-                        }
-                    }
-                }
-            } 
+                SVProgressHUD.showError(withStatus: "Could not load your saved score. Please try again.")
+            }
         }
     }
-    
-    private func saveNewUser(deviceID: String?, avatar: UserAvatar) {
-        var newEntry = ScoreEntry(id: nil, username: avatar.name, startDate: nil, finishDate: nil, deviceIdentifier: deviceID, avatarImage: avatar.image, objects: nil, totalTime: nil)
+
+    private func saveNewUser(deviceID: String, avatar: UserAvatar) {
+        let newEntry = ScoreEntry(id: nil, username: avatar.name, startDate: nil, finishDate: nil,
+                                  deviceIdentifier: deviceID, avatarImage: avatar.image, objects: nil, totalTime: nil)
         do {
             try ScoreEntry.ClientPersistence.save(entry: newEntry)
-            //save the data to the cloud database
-            
-            ScoreEntry.ServerCalls.save(entry: newEntry, completion: { entry, error in
-                if error != nil {
-                    SVProgressHUD.showError(withStatus: "Couldn't connect to the server - keep playing!")
-                    print("error during initial user save: \(String(describing: error?.localizedDescription))")
-                } else {
-                    guard let entry = entry else {
+            ScoreEntry.ServerCalls.save(entry: newEntry) { entry, error in
+                DispatchQueue.main.async {
+                    guard error == nil, let identifier = entry?.id, !identifier.isEmpty else {
                         SVProgressHUD.showError(withStatus: "Couldn't connect to the server - keep playing!")
-                        print("error during initial user save: \(String(describing: error?.localizedDescription))")
                         return
                     }
-                    newEntry.id = entry.id
-                    DispatchQueue.main.async {
-                        do {
-                            try ScoreEntry.ClientPersistence.save(entry: newEntry)
-                        } catch let saveError {
-                            SVProgressHUD.showError(withStatus: "Couldn't connect to the server - keep playing!")
-                            print("error during initial user save: \(String(describing: saveError.localizedDescription))")
-                        }
+                    do {
+                        try ScoreEntry.ClientPersistence.completeRegistration(identifier: identifier, for: newEntry)
+                    } catch {
+                        SVProgressHUD.showError(withStatus: "Could not link your score. Local progress is unchanged.")
                     }
                 }
-                
-            })            
+            }
             SVProgressHUD.showSuccess(withStatus: "Welcome! We have identified you as \(newEntry.username).")
-        } catch let error {
-            SVProgressHUD.showError(withStatus: "Couldn't connect to the server - keep playing!")
-            print("error during initial user save: \(error.localizedDescription)")
+        } catch {
+            SVProgressHUD.showError(withStatus: "Could not save your profile. Please try again.")
         }
     }
 }

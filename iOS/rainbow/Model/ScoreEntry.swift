@@ -30,6 +30,50 @@ extension ScoreEntry {
         let found = Set((objects ?? []).map { $0.name })
         return !targets.isEmpty && Set(targets).isSubset(of: found)
     }
+
+    /// Build one snapshot for the discovery and, if applicable, the finish.
+    /// The caller can keep using the old value until this snapshot is saved.
+    func recording(_ name: String, among targets: [String], at timestamp: Date) -> ScoreEntry? {
+        guard let start = startDate, finishDate == nil, targets.contains(name),
+            !(objects ?? []).contains(where: { $0.name == name }) else {
+            return nil
+        }
+        var result = self
+        let date = max(timestamp, start)
+        result.objects = (objects ?? []) + [ObjectEntry(name: name, timestamp: date)]
+        if result.hasFoundAll(targets) {
+            result.finishDate = date
+        }
+        return result
+    }
+
+    /// Compare local progress independently of the asynchronous server ID.
+    func matchesProgress(of previous: ScoreEntry) -> Bool {
+        guard deviceIdentifier == previous.deviceIdentifier, username == previous.username,
+            startDate == previous.startDate, finishDate == previous.finishDate else {
+            return false
+        }
+        func ordered(_ entries: [ObjectEntry]?) -> [ObjectEntry] {
+            return (entries ?? []).sorted {
+                $0.name == $1.name ? $0.timestamp < $1.timestamp : $0.name < $1.name
+            }
+        }
+        return ordered(objects).elementsEqual(ordered(previous.objects)) {
+            $0.name == $1.name && $0.timestamp == $1.timestamp
+        }
+    }
+
+    /// The registration response may arrive after play has already started.
+    func registering(_ identifier: String, for request: ScoreEntry) -> ScoreEntry? {
+        guard !identifier.isEmpty, id == nil, request.id == nil,
+            deviceIdentifier != nil, deviceIdentifier == request.deviceIdentifier,
+            username == request.username else {
+            return nil
+        }
+        var result = self
+        result.id = identifier
+        return result
+    }
 }
 
 /// Require the same object on five successive high-confidence frames.

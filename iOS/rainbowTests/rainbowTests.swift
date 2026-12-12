@@ -60,4 +60,82 @@ class RainbowGameTests: XCTestCase {
         XCTAssertTrue(streak.record("pen"))
         XCTAssertFalse(streak.record("pen"))
     }
+
+    func testFinalDiscoveryAndFinishUseOneSnapshot() {
+        let old = entry(objects: ["book"])
+        let now = start.addingTimeInterval(7)
+        let updated = old.recording("pen", among: ["pen", "book"], at: now)
+        XCTAssertEqual(updated?.finishDate, now)
+        XCTAssertEqual(updated?.objects?.last?.timestamp, now)
+        XCTAssertEqual(updated?.objects?.map { $0.name }, ["book", "pen"])
+        XCTAssertNil(updated?.recording("cup", among: ["cup"], at: now))
+        // Retrying after a failed write starts with the original snapshot.
+        XCTAssertNil(old.finishDate)
+        XCTAssertEqual(old.objects?.count, 1)
+        XCTAssertEqual(old.recording("pen", among: ["pen", "book"], at: now)?.finishDate, now)
+    }
+
+    func testDiscoveryGuardsAndClockChanges() {
+        let game = entry()
+        let early = start.addingTimeInterval(-12)
+        let next = game.recording("pen", among: ["pen", "book"], at: early)
+        XCTAssertNil(next?.finishDate)
+        XCTAssertEqual(next?.objects?.first?.timestamp, start)
+        XCTAssertNil(next?.recording("pen", among: ["pen", "book"], at: start))
+        XCTAssertNil(next?.recording("other", among: ["pen", "book"], at: start))
+        var pending = game
+        pending.startDate = nil
+        XCTAssertNil(pending.recording("pen", among: ["pen"], at: start))
+    }
+
+    func testDelayedRegistrationKeepsTheLatestScoreAndCannotReplaceAnId() {
+        var request = entry()
+        request.deviceIdentifier = "device"
+        request.startDate = nil
+        var latest = entry(objects: ["pen"])
+        latest.deviceIdentifier = request.deviceIdentifier
+        latest.finishDate = start.addingTimeInterval(4)
+        latest.avatarImage = Data([1, 2, 3])
+        let registered = latest.registering("server-id", for: request)
+        XCTAssertEqual(registered?.id, "server-id")
+        XCTAssertEqual(registered?.startDate, latest.startDate)
+        XCTAssertEqual(registered?.finishDate, latest.finishDate)
+        XCTAssertEqual(registered?.objects?.first?.name, "pen")
+        XCTAssertEqual(registered?.avatarImage, latest.avatarImage)
+        XCTAssertNil(registered?.registering("other", for: request))
+        XCTAssertNil(latest.registering("", for: request))
+        request.username = "other"
+        XCTAssertNil(latest.registering("other", for: request))
+        request.username = latest.username
+        request.deviceIdentifier = "other-device"
+        XCTAssertNil(latest.registering("other", for: request))
+    }
+
+    func testProgressIgnoresOrderAndRegistrationButDetectsChanges() {
+        var old = entry(objects: ["pen", "book"])
+        old.deviceIdentifier = "device"
+        var latest = old
+        latest.id = "id"
+        latest.objects?.reverse()
+        XCTAssertTrue(latest.matchesProgress(of: old))
+        latest.objects?[0].timestamp = start.addingTimeInterval(4)
+        XCTAssertFalse(latest.matchesProgress(of: old))
+        latest = old
+        latest.finishDate = start.addingTimeInterval(60)
+        XCTAssertFalse(latest.matchesProgress(of: old))
+        latest = old
+        latest.deviceIdentifier = "other"
+        XCTAssertFalse(latest.matchesProgress(of: old))
+        latest = old
+        latest.objects?[1].name = "pen"
+        XCTAssertFalse(latest.matchesProgress(of: old))
+    }
+
+    func testNotificationBodyHandlesBothAlertFormats() {
+        XCTAssertEqual(RainbowNotification.body(in: ["aps": ["alert": "message"]]), "message")
+        XCTAssertEqual(RainbowNotification.body(in: ["aps": ["alert": ["body": "message"]]]), "message")
+        XCTAssertNil(RainbowNotification.body(in: [:]))
+        XCTAssertNil(RainbowNotification.body(in: ["aps": ["alert": 0]]))
+        XCTAssertNil(RainbowNotification.body(in: ["aps": ["alert": ["body": " "]]]))
+    }
 }
