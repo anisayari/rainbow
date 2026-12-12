@@ -9,40 +9,31 @@
 import Foundation
 
 class GameTimer {
-    static func getTimeElapsedString(for entry: ScoreEntry?) -> String {
-        guard let interval = entry?.startDate?.timeIntervalSinceNow else {
-            return "TimeElapsed\n00:00"
+    private static func components(from start: Date, to end: Date) -> (Int, Int, Int) {
+        let elapsed = end.timeIntervalSince(start)
+        guard elapsed > 0, let total = Int(exactly: elapsed.rounded(.down)) else {
+            return (0, 0, 0)
         }
-        let totalInterval = interval * -1
-        let hoursDiv: div_t = div(Int32(totalInterval), 3600)
-        let hours: Int = Int(hoursDiv.quot)
-        let minutesDiv: div_t = div(hoursDiv.rem, 60)
-        let minutes: Int = Int(minutesDiv.quot)
-        let seconds = Int(minutesDiv.rem)
-        var hoursString = "", minutesString = "", secondsString = ""
-        hoursString = hours < 10 ? "0\(hours)" : "\(hours)"
-        minutesString = minutes < 10 ? "0\(minutes)" : "\(minutes)"
-        secondsString = seconds < 10 ? "0\(seconds)" : "\(seconds)"
-        return "Time Elapsed\n\(hoursString):\(minutesString):\(secondsString)"
+        return (total / 3600, total / 60 % 60, total % 60)
     }
-    
-    static func getTimeFoundString(startDate: Date, objectTimestamp: Date) -> String {
-        let interval = startDate.timeIntervalSince(objectTimestamp)
-        let totalInterval = interval * -1
-        let hoursDiv: div_t = div(Int32(totalInterval), 3600)
-        let hours: Int = Int(hoursDiv.quot)
-        let minutesDiv: div_t = div(hoursDiv.rem, 60)
-        let minutes: Int = Int(minutesDiv.quot)
-        let seconds = Int(minutesDiv.rem)
-        let secondsString = seconds == 1 ? "\(seconds) second" : "\(seconds) seconds"
-        let minutesString = minutes == 1 ? "\(minutes) minute" : "\(minutes) minutes"
-        let hoursString = hours == 1 ? "\(hours) hour" : "\(hours) hours"
-        if minutes < 1 {
-            return secondsString
-        } else if hours < 1 {
-            return "\(minutesString), \(secondsString)"
-        } else {
-            return "\(hoursString), \(minutesString)"
+
+    static func getTimeElapsedString(for entry: ScoreEntry?, now: Date = Date()) -> String {
+        guard let start = entry?.startDate else {
+            return "Time Elapsed\n00:00:00"
         }
+        let (hours, minutes, seconds) = components(from: start, to: entry?.finishDate ?? now)
+        let clock = [hours, minutes, seconds]
+            .map { $0 < 10 ? "0\($0)" : String($0) }
+            .joined(separator: ":")
+        return "Time Elapsed\n\(clock)"
+    }
+
+    static func getTimeFoundString(startDate: Date, objectTimestamp: Date) -> String {
+        let (hours, minutes, seconds) = components(from: startDate, to: objectTimestamp)
+        let units = [(hours, "hour"), (minutes, "minute"), (seconds, "second")]
+        let parts = units.filter { $0.0 > 0 }.map { count, name in
+            return "\(count) \(name)" + (count == 1 ? "" : "s")
+        }
+        return parts.isEmpty ? "0 seconds" : parts.joined(separator: ", ")
     }
 }

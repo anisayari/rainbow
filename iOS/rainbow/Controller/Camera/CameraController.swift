@@ -14,7 +14,7 @@ import SVProgressHUD
 enum GameCameraState {
     case shouldStartNewGame // when the game should be started, or has finished and could be restarted
     case nothingDetected // normal camera state, hunting for objects
-    case detectionInProgress // it's fair to assume they should detect three consecutive frames since this happens fast
+    case detectionInProgress
     case objectDetected // this should last one second when the fireworks are going off
 }
 
@@ -22,7 +22,7 @@ class CameraController: LuminaViewController {
     var cachedScoreEntry: ScoreEntry?
     var checkTimer: Timer?
     var gameState = GameCameraState.shouldStartNewGame
-    var consecutiveDetectionCount = 0
+    private var detections = DetectionStreak()
     var gameConfigObjects: [ObjectConfig]? {
         do {
             let objects = try GameConfig.load()
@@ -140,11 +140,14 @@ class CameraController: LuminaViewController {
             })
             continueGame()
         } catch {
-            SVProgressHUD.showError(withStatus: "Couldn't connect to the server - keep playing!")
+            showStartView()
+            SVProgressHUD.showError(withStatus: "Couldn't save the new game. Please try again.")
         }
     }
     
     func continueGame() {
+        detections.reset()
+        checkTimer?.invalidate()
         gameState = .nothingDetected
         checkTimer = Timer.scheduledTimer(timeInterval: 0.5, target: self, selector: #selector(updateTimeLabel), userInfo: nil, repeats: true)
         checkTimer?.fire()
@@ -172,20 +175,25 @@ extension CameraController {
     }
     
     fileprivate func hideStartView(passedView: UIView) {
+        guard passedView.isUserInteractionEnabled else { return }
+        passedView.isUserInteractionEnabled = false
         UIView.animate(withDuration: 0.2, animations: {
             passedView.alpha = 0.0
         }, completion: { _ in
             passedView.removeFromSuperview()
-            self.startCamera()
             self.startNewGame()
         })
     }
     
     fileprivate func showStartView() {
+        gameState = .shouldStartNewGame
+        checkTimer?.invalidate()
+        checkTimer = nil
         self.pauseCamera()
-        let startView = GameStartView(frame: self.view.frame)
+        guard !view.subviews.contains(where: { $0 is GameStartView }) else { return }
+        let startView = GameStartView(frame: view.bounds)
+        startView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         startView.delegate = self
-        startView.gameStartButton.backgroundColor = UIColor.RainbowColors.orange
         view.addSubview(startView)
     }
 }
@@ -202,13 +210,12 @@ extension CameraController: GameStartViewDelegate {
 
 extension CameraController: LuminaDelegate {
     func streamed(videoFrame: UIImage, with predictions: [LuminaRecognitionResult]?, from controller: LuminaViewController) {
-        if gameState == .objectDetected {
+        guard gameState != .objectDetected, gameState != .shouldStartNewGame else {
             return
         }
-        guard let bestName = predictions?.first?.predictions?.first?.name else {
-            return
-        }
-        guard let bestConfidence = predictions?.first?.predictions?.first?.confidence else {
+        guard let bestName = predictions?.first?.predictions?.first?.name,
+              let bestConfidence = predictions?.first?.predictions?.first?.confidence else {
+            continueScanning()
             return
         }
         if bestConfidence >= 0.9 {
@@ -238,8 +245,7 @@ extension CameraController: LuminaDelegate {
             }
             gameState = .detectionInProgress
             self.textPrompt = "Detecting: \(bestName)"
-            consecutiveDetectionCount += 1
-            if consecutiveDetectionCount > 4 {
+            if detections.record(bestName) {
                 objectDetected(label: bestName)
             }
         } else {
@@ -248,14 +254,14 @@ extension CameraController: LuminaDelegate {
     }
     
     private func continueScanning() {
-        self.consecutiveDetectionCount = 0
+        detections.reset()
         gameState = .nothingDetected
     }
 }
 
 extension CameraController {
     func objectDetected(label: String) {
-        self.consecutiveDetectionCount = 0
+        detections.reset()
         gameState = .objectDetected
         updateObjectUI(for: label)
         AudioServicesPlayAlertSound(SystemSoundID(kSystemSoundID_Vibrate))
@@ -269,21 +275,21 @@ extension CameraController {
         }
         updateEntry(for: label)
         checkGameComplete()
-        Timer.scheduledTimer(timeInterval: 2.0, target: self, selector: #selector(updateGameState), userInfo: nil, repeats: false)
+        if gameState == .objectDetected {
+            Timer.scheduledTimer(timeInterval: 2.0, target: self, selector: #selector(updateGameState), userInfo: nil, repeats: false)
+        }
     }
     
     func checkGameComplete() {
         do {
             let config = try GameConfig.load()
-            guard let objects = cachedScoreEntry?.objects else {
+            guard var finishedGame = cachedScoreEntry, finishedGame.finishDate == nil else {
                 return
             }
-            if config.count == objects.count {
-                guard var finishedGame = cachedScoreEntry else {
-                    return
-                }
+            if finishedGame.hasFoundAll(config.map { $0.name }) {
                 finishedGame.finishDate = Date()
                 try ScoreEntry.ClientPersistence.save(entry: finishedGame)
+                cachedScoreEntry = finishedGame
                 let savedGame = try ScoreEntry.ClientPersistence.get()
                 if let startDate = savedGame.startDate, let finishDate = savedGame.finishDate {
                     //update the startDate to the cloud.
@@ -302,7 +308,6 @@ extension CameraController {
                             print("Successfully updated cloud database with finished game \(String(describing: entry.finishDate))")
                         }
                     })
-                    pauseCamera()
                     showStartView()
                     SVProgressHUD.showSuccess(withStatus: "Congratulations! You finished the game in \(GameTimer.getTimeFoundString(startDate: startDate, objectTimestamp: finishDate))! See how you rank in the leaderboard and try again.")
                     self.tabBarController?.selectedIndex = 3
@@ -341,6 +346,7 @@ extension CameraController {
     }
     
     @objc private func updateGameState() {
+        guard gameState == .objectDetected else { return }
         gameState = .nothingDetected
     }
 }

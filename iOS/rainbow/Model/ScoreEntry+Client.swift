@@ -92,7 +92,7 @@ extension ScoreEntry {
             }
             let request = RestRequest(method: .post, url: "https://241de9e3-46be-4625-a256-76eab61af5da-bluemix.cloudant.com/rainbow-entries/_design/avatarImage/_search/avatarImageIdx", containsSelfSignedCert: false)
             guard let config = KituraServerCredentials.loadedCredentials() else {
-                return
+                return completion(nil, RainbowClientError.couldNotCreateClient)
             }
             request.credentials = Credentials.basicAuthentication(username: config.cloudant.username, password: config.cloudant.password)
             request.headerParameters = ["Content-Type": "application/json"]

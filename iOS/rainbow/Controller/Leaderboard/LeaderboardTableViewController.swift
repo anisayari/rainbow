@@ -15,6 +15,15 @@ class LeaderboardTableViewCell: UITableViewCell {
     @IBOutlet weak var usernameLabel: UILabel?
     @IBOutlet weak var timeElapsedLabel: UILabel?
     @IBOutlet weak var loadingIndicator: UIActivityIndicatorView?
+    var avatarRequest = UUID()
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        avatarRequest = UUID()
+        avatarImageView?.image = nil
+        loadingIndicator?.stopAnimating()
+        timeElapsedLabel?.text = nil
+    }
 }
 
 class LeaderboardTableViewController: UITableViewController {
@@ -90,26 +99,25 @@ class LeaderboardTableViewController: UITableViewController {
         let currentEntry = leaderboard[indexPath.row]
         cell.usernameLabel?.text = currentEntry.username
         cell.positionLabel?.text = "\(indexPath.row + 1)"
+        cell.timeElapsedLabel?.text = "—"
         if let startDate = currentEntry.startDate, let finishDate = currentEntry.finishDate {
             cell.timeElapsedLabel?.text = GameTimer.getTimeFoundString(startDate: startDate, objectTimestamp: finishDate)
         }
+        let requestID = UUID()
+        cell.avatarRequest = requestID
+        cell.avatarImageView?.image = nil
+        cell.avatarImageView?.backgroundColor = UIColor.RainbowColors.neutral
+        cell.loadingIndicator?.alpha = 1.0
         cell.loadingIndicator?.startAnimating()
-        DispatchQueue.global(qos: .background).async {
-            ScoreEntry.ServerCalls.getImage(with: currentEntry.id, completion: { image, error in
-                if error != nil {
-                    DispatchQueue.main.async {
-                        cell.loadingIndicator?.alpha = 0.0
-                        cell.loadingIndicator?.stopAnimating()
-                        cell.avatarImageView?.backgroundColor = UIColor.RainbowColors.neutral
-                    }
-                } else if let image = image {
-                    DispatchQueue.main.async {
-                        cell.loadingIndicator?.alpha = 0.0
-                        cell.loadingIndicator?.stopAnimating()
-                        cell.avatarImageView?.image = image
-                    }
+        DispatchQueue.global(qos: .background).async { [weak cell] in
+            ScoreEntry.ServerCalls.getImage(with: currentEntry.id) { image, _ in
+                DispatchQueue.main.async {
+                    guard let cell = cell, cell.avatarRequest == requestID else { return }
+                    cell.loadingIndicator?.stopAnimating()
+                    cell.loadingIndicator?.alpha = 0.0
+                    cell.avatarImageView?.image = image
                 }
-            })
+            }
         }
         return cell
     }

@@ -15,10 +15,11 @@ class GameStartView: UIView {
     
     required init?(coder aDecoder: NSCoder) {
         super.init(coder: aDecoder)
+        configure()
     }
     
-    var gameStartButton: UIButton {
-        let button = UIButton(frame: CGRect(x: UIScreen.main.bounds.midX - 100, y: UIScreen.main.bounds.midY - 100, width: 200, height: 200))
+    private lazy var gameStartButton: UIButton = {
+        let button = UIButton(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
         button.layer.cornerRadius = 100
         button.setTitle("Play Now", for: .normal)
         button.setTitleColor(UIColor.white, for: .normal)
@@ -30,7 +31,7 @@ class GameStartView: UIView {
         button.backgroundColor = UIColor.RainbowColors.orange
         button.addTarget(self, action: #selector(self.buttonTapped), for: .touchUpInside)
         return button
-    }
+    }()
     
     @objc func buttonTapped() {
         delegate?.gameStartViewButtonTapped(passedView: self)
@@ -38,10 +39,16 @@ class GameStartView: UIView {
     
     override init(frame: CGRect) {
         super.init(frame: frame)
+        configure()
     }
     
+    private func configure() {
+        backgroundColor = .white
+        addSubview(gameStartButton)
+    }
+
     override func layoutSubviews() {
-        self.backgroundColor = UIColor.white
-        self.addSubview(gameStartButton)
+        super.layoutSubviews()
+        gameStartButton.center = CGPoint(x: bounds.midX, y: bounds.midY)
     }
 }
